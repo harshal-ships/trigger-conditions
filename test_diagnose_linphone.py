@@ -59,6 +59,22 @@ class DiagnosticTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(emit.call_args.args[0], "diagnostic_error")
         self.assertEqual(emit.call_args.kwargs["stage"], "process_call")
 
+    async def test_remote_termination_does_not_send_redundant_disconnect(self):
+        self.call.connect.return_value = result(False, "CALL_TERMINATED")
+        with patch.object(diagnostic, "emit") as emit, contextlib.redirect_stdout(io.StringIO()):
+            await diagnostic.handle_call(self.sm, self.notification, 30)
+        self.call.disconnect.assert_not_awaited()
+        self.call.close.assert_awaited_once()
+        events = {call.args[0]: call.kwargs for call in emit.call_args_list}
+        self.assertEqual(events["connect_result"]["error_code"], "CALL_TERMINATED")
+
+    async def test_closed_call_exception_releases_without_disconnect(self):
+        self.call.connect.side_effect = diagnostic.CallClosedError("already ended")
+        with patch.object(diagnostic, "emit"):
+            await diagnostic.handle_call(self.sm, self.notification, 30)
+        self.call.disconnect.assert_not_awaited()
+        self.call.close.assert_awaited_once()
+
     async def test_cancellation_cleans_up_and_stays_cancelled(self):
         self.call.connect.side_effect = asyncio.CancelledError()
         with patch.object(diagnostic, "emit"), self.assertRaises(asyncio.CancelledError):

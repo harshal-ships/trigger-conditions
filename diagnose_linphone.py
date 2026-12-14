@@ -9,7 +9,7 @@ import os
 from time import monotonic
 
 from agentduet import (
-    CallFallback, InboundCallMode, SessionManager, SessionManagerConfig,
+    CallClosedError, CallFallback, InboundCallMode, SessionManager, SessionManagerConfig,
     TriggerConditionsBuilder, new_session_id,
 )
 
@@ -30,6 +30,7 @@ async def handle_call(sm, notification, ring_seconds):
     started = monotonic()
     call = None
     connected = False
+    remote_terminated = False
     stage = "open_session"
     emit("incoming_call", call_id=notification.call_id,
          subscriber_id=notification.subscriber_id,
@@ -46,11 +47,16 @@ async def handle_call(sm, notification, ring_seconds):
         emit("connect_requested", call_id=call.id, ring_seconds=ring_seconds)
         result = await call.connect(ring_time_seconds=ring_seconds)
         connected = result.success
+        remote_terminated = result.error_code == "CALL_TERMINATED"
         emit("connect_result", call_id=call.id,
              elapsed_seconds=round(monotonic() - started, 3), **result_fields(result))
         if connected:
             print("Server reports connection succeeded. Confirm P1 answered in Linphone "
                   "and P1/P2 can hear each other. Releasing the agent handle now.", flush=True)
+        elif remote_terminated:
+            print("The server reports termination before confirming connect(). "
+                  "If P1/P2 already spoke, record that separately as a command-result discrepancy. "
+                  "Releasing the agent handle without requesting another disconnect.", flush=True)
         else:
             print("Connection was not confirmed. Keep connect_result and the call ID for tracing. "
                   "The diagnostic will now end this unsuccessful test call.", flush=True)
@@ -58,12 +64,13 @@ async def handle_call(sm, notification, ring_seconds):
         emit("diagnostic_cancelled", stage=stage, call_id=notification.call_id)
         raise
     except Exception as error:
+        remote_terminated = isinstance(error, CallClosedError)
         emit("diagnostic_error", stage=stage, call_id=notification.call_id,
              error_type=type(error).__name__, error_message=str(error))
     finally:
         if call is not None:
             # A failed/cancelled attempt must not leave a claimed caller waiting.
-            if not connected:
+            if not connected and not remote_terminated:
                 try:
                     emit("diagnostic_disconnect_requested", call_id=call.id)
                     result = await call.disconnect()

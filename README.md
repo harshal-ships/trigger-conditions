@@ -111,10 +111,21 @@ does not fetch pending recordings.
 
 After success the script releases the agent, leaving the two human parties
 connected. After failure it explicitly ends the unsuccessful test call and
-logs that cleanup. A cleanup hangup is not evidence of MISSED_ONLY fallback.
+logs that cleanup, unless the server already reported CALL_TERMINATED or the
+SDK raised CallClosedError. In those cases it only releases the agent handle;
+it does not send a redundant disconnect. A cleanup hangup is not evidence of
+MISSED_ONLY fallback.
 The diagnostic uses DROP for unclaimed calls so an automatic fallback cannot
 be mistaken for its explicit connect request; fallback recording is disabled.
 It remains active for 180 seconds unless interrupted.
+
+Record phone behavior separately from the command result. If P1 answers and
+P1/P2 speak, but connect_result later says CALL_TERMINATED after hangup, the
+audio path worked while the command did not report success. Reproduce by keeping
+the answered call open for 20 seconds within the 30-second connection window
+and watching whether connect_result arrives before hangup. Preserve the call ID
+and timestamps for server-side tracing; do not label this a ringing failure or
+assume a particular SDK/server root cause from that result alone.
 
 If active connect works but MISSED_ONLY never rings P1 before notifying the
 connector, investigate the server's pre-notification route. If connect fails,
