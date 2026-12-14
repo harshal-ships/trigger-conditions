@@ -5,6 +5,9 @@ specified traffic, check the result, then stop it before starting the next one.
 The files share `feature_runner.py` and `live.py` for connection handling and
 logging; each feature's trigger settings are visible in its own file.
 
+If P1's Linphone never rings, start with the
+[active connection diagnostic](#linphone-does-not-ring--diagnose_linphonepy).
+
 ## 1. Prepare your terminal once
 
 For a fresh clone, use Python 3.12 or newer. Run from the repository root:
@@ -69,12 +72,67 @@ tests, but means an incoming-call notification alone does not prove answering or
 audio works. They also do not send replies. A zero count is not automatically a
 pass: first prove the same traffic produces an event with the feature enabled.
 
+`diagnose_linphone.py` is the exception: it actively claims and connects test
+calls. Run it separately from the observer scripts.
+
 Configuration remains active after the script exits. `--restore-defaults` asks
 for SDK defaults in cleanup; it does not recover the previous custom settings
 and can fail while disconnected. Every script sends a complete configuration,
 so it also resets unrelated settings to the defaults shown in its preview.
 
 ## 3. Run one file per feature
+
+### Linphone does not ring — `diagnose_linphone.py`
+
+This is an active connection check under ALL, not a MISSED_ONLY acceptance test.
+Stop other SDK clients for this connector, then run:
+
+```sh
+python diagnose_linphone.py --apply --ring-seconds 30
+```
+
+**Call flow:** wait for READY → P2 calls P1 → script logs the notification and
+claims the call → script explicitly requests `call.connect()` → check whether
+P1's Linphone rings → answer on P1 → check audio in both directions.
+
+No destination number is supplied by this script; connect uses the server's
+configured destination. Logs include the subscriber/from/to identities so you
+can confirm this is P2 calling P1, plus timestamps and command results. It
+does not fetch pending recordings.
+
+| Output | What it establishes |
+| --- | --- |
+| `setup_applied` | Configuration accepted; nothing about SIP ringing yet |
+| `incoming_call` | Notification received; check P1/P2 identities |
+| `call_claimed` then `connect_requested` | The script attached to the call and attempted the connection command |
+| `connect_result` with success true | Server reports a connection; verify Linphone actually answered and audio works |
+| `connect_result` with success false | Connection was not confirmed; preserve error_code, error_message and call ID |
+| `diagnostic_error` | A stage raised; use its stage, type and message to locate the failure |
+
+After success the script releases the agent, leaving the two human parties
+connected. After failure it explicitly ends the unsuccessful test call and
+logs that cleanup. A cleanup hangup is not evidence of MISSED_ONLY fallback.
+The diagnostic uses DROP for unclaimed calls so an automatic fallback cannot
+be mistaken for its explicit connect request; fallback recording is disabled.
+It remains active for 180 seconds unless interrupted.
+
+If active connect works but MISSED_ONLY never rings P1 before notifying the
+connector, investigate the server's pre-notification route. If connect fails,
+use its error and call ID to inspect the attempted destination/SIP exchange.
+`CALL_UNANSWERED` alone does not prove a phone visibly rang. Neither outcome
+by itself identifies a specific Linphone setting as the cause.
+
+Afterward, reset defaults or reapply your desired configuration:
+
+```sh
+python reset_defaults.py --apply
+```
+
+The distinction comes from the [b2 package documentation](https://pypi.org/project/agentduet/1.2.0b2/#description)
+and the installed SDK's `Call.connect` implementation. `MISSED_ONLY` filters
+notifications after other destinations fail to answer; the observer never
+issues a connect command. Adding connect to that observer would change the
+test rather than explain why the initial ringing attempt was absent.
 
 ### Variant coverage review
 
