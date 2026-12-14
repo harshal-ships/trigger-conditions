@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+from itertools import product
 from pathlib import Path
 import runpy
 import unittest
@@ -66,6 +67,7 @@ class FeatureScriptTests(unittest.TestCase):
             "inbound_calls", "inbound_messages", "outbound_calls", "outbound_messages",
             "call_fallback", "fallback_recording", "drop_message", "replacement",
             "reconnect", "reset_defaults",
+            "missed_only_answered", "missed_only_unclaimed", "routing_combinations",
         ):
             with self.subTest(name=name), patch.dict("os.environ", {}, clear=True):
                 with patch("sys.argv", [name]), patch("live.SessionManager") as manager:
@@ -79,3 +81,69 @@ class FeatureScriptTests(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as result:
             self.invoke("drop_message.py", ["--text", " "])
         self.assertEqual(result.exception.code, 2)
+
+    def test_missed_only_scenarios_keep_mode_and_select_each_policy(self):
+        answered = self.invoke("missed_only_answered.py", [])[0][1].to_frame_data()
+        self.assertEqual(answered["inboundCall"], "MISSED_ONLY")
+        self.assertNotIn("callFallback", answered)
+        for policy in ("undeclared", "DROP", "CONNECT_TO_DESTINATION"):
+            with self.subTest(policy=policy):
+                config = self.invoke("missed_only_unclaimed.py", ["--policy", policy])[0][1].to_frame_data()
+                self.assertEqual(config["inboundCall"], "MISSED_ONLY")
+                if policy == "undeclared":
+                    self.assertNotIn("callFallback", config)
+                else:
+                    self.assertEqual(config["callFallback"], policy)
+
+    def test_all_six_inbound_routing_pairs(self):
+        for mode, messages in product(("ALL", "MISSED_ONLY", "NO"), ("on", "off")):
+            with self.subTest(mode=mode, messages=messages):
+                config = self.invoke("routing_combinations.py", ["--calls", mode, "--messages", messages])[0][1]
+                self.assertEqual(config.inbound_call.value, mode)
+                self.assertIs(config.inbound_message, messages == "on")
+
+    def test_recording_all_54_variants(self):
+        for mode, policy, direction, recording in product(
+            ("ALL", "MISSED_ONLY", "NO"), ("undeclared", "DROP", "CONNECT_TO_DESTINATION"),
+            ("incoming", "outgoing"), ("undeclared", "on", "off"),
+        ):
+            with self.subTest(mode=mode, policy=policy, direction=direction, recording=recording):
+                args = ["--mode", mode, "--policy", policy, "--direction", direction, "--enabled", recording]
+                config = self.invoke("fallback_recording.py", args)[0][1].to_frame_data()
+                self.assertEqual(config["inboundCall"], mode)
+                self.assertIs(config["outboundCall"], direction == "outgoing")
+                if policy == "undeclared":
+                    self.assertNotIn("callFallback", config)
+                else:
+                    self.assertEqual(config["callFallback"], policy)
+                if recording == "undeclared":
+                    self.assertNotIn("fallbackRecording", config)
+                else:
+                    self.assertIs(config["fallbackRecording"], recording == "on")
+
+    def test_drop_text_valid_and_invalid_policy_mode_direction_combinations(self):
+        for mode, policy, direction, omit in product(
+            ("ALL", "MISSED_ONLY", "NO"), ("undeclared", "DROP", "CONNECT_TO_DESTINATION"),
+            ("incoming", "outgoing"), (False, True),
+        ):
+            with self.subTest(mode=mode, policy=policy, direction=direction, omit=omit):
+                args = ["--mode", mode, "--policy", policy, "--direction", direction, "--text", "Goodbye"]
+                if omit:
+                    args.append("--omit")
+                if not omit and policy != "DROP":
+                    with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as result:
+                        self.invoke("drop_message.py", args)
+                    self.assertEqual(result.exception.code, 2)
+                    continue
+                config = self.invoke("drop_message.py", args)[0][1].to_frame_data()
+                self.assertEqual(config["inboundCall"], mode)
+                self.assertIs(config["outboundCall"], direction == "outgoing")
+                self.assertEqual(config.get("callFallback"), None if policy == "undeclared" else policy)
+                self.assertEqual(config.get("dropMessage"), None if omit else "Goodbye")
+
+    def test_dropped_recording_case_does_not_promise_a_recording(self):
+        for args in (["--enabled", "on", "--policy", "DROP"], ["--enabled", "on", "--mode", "MISSED_ONLY"]):
+            with self.subTest(args=args), patch("sys.argv", ["fallback_recording.py", *args]):
+                with patch("feature_runner.run_feature") as runner:
+                    runpy.run_path(str(ROOT / "fallback_recording.py"), run_name="__main__")
+                self.assertIn("no fallback recording for this dropped call", runner.call_args.args[3])

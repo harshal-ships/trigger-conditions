@@ -11,7 +11,7 @@ def main():
     config = TriggerConditionsBuilder().inbound_call(InboundCallMode(args.mode)).build()
     expected = {
         "ALL": "Call the subscriber: expect an incoming_call event.",
-        "MISSED_ONLY": "First have another destination answer: expect no event. Then let all destinations miss: expect incoming_call.",
+        "MISSED_ONLY": "Answered elsewhere: no event. Nobody answers: expect incoming_call, then hangup because this observer does not claim it. For separate guided runs use missed_only_answered.py and missed_only_unclaimed.py.",
         "NO": "Call the subscriber: expect no incoming_call event. Establish an ALL positive control first.",
     }
     run_feature(parser, args, [(f"inbound calls: {args.mode}", config)],

@@ -67,6 +67,19 @@ Existing pending recordings may appear: correlate `recording_id` with server
 metadata/call IDs before attributing one to this test. Download/playback and
 recording lifecycle checks need the SDK recording APIs or a separate harness.
 
+## Direct scripts for the added variants
+
+| Checklist area | Script / options |
+| --- | --- |
+| L02: answered elsewhere under MISSED_ONLY | `missed_only_answered.py --apply` |
+| L03 plus unclaimed fallback, each policy | `missed_only_unclaimed.py --policy undeclared\|CONNECT_TO_DESTINATION\|DROP --apply` (choose one value) |
+| L07: all six call/message pairs | `routing_combinations.py --calls ALL\|MISSED_ONLY\|NO --messages on\|off --apply` (choose one value per flag) |
+| L12–L14: recording across modes, policies, directions | `fallback_recording.py` now accepts `--mode`, `--policy`, and `--direction` with any recording state |
+| L15–L17: announcement, silent drops, other direction/modes | `drop_message.py` now accepts `--mode`, `--direction`, and `--policy`; text without explicit DROP fails locally |
+
+These scripts add accessible entry points. Their presence does not change any
+NOT RUN status above. See README for copyable commands and expected outcomes.
+
 ## Persistence, replacement, and integration
 
 | ID | Procedure | Expected result |

@@ -76,6 +76,26 @@ so it also resets unrelated settings to the defaults shown in its preview.
 
 ## 3. Run one file per feature
 
+### Variant coverage review
+
+`MISSED_ONLY` was already supported; the missing piece was a clear, separate
+procedure for each outcome. Recording and drop-message scripts also had fixed
+settings that prevented some variants from being selected directly.
+
+| Area | Before this review | Runnable coverage now |
+| --- | --- | --- |
+| Incoming calls | ALL / MISSED_ONLY / NO supported | Same modes, plus separate guided files for the two MISSED_ONLY outcomes |
+| Call fallback | All 3 policies × 3 modes × 2 directions supported | Still in `call_fallback.py`; the missed/unclaimed scenario also has its own file |
+| Fallback recording | Recording on/off/undeclared, but mode ALL and policy CONNECT_TO_DESTINATION fixed | All recording states × all modes × all policies × both directions |
+| Drop message | Incoming ALL and explicit DROP fixed | Both directions, all modes, explicit DROP with/without text; other policies with `--omit`; invalid text/policy combinations rejected locally |
+| Calls + messages independently | Individual settings or numeric matrix cases | `routing_combinations.py` selects all six call/message pairs directly |
+| Outbound call/message toggles | On/off already supported | Existing scripts; outbound messages remain reserved in b2 |
+
+These are runnable variants, not claims that live acceptance tests have passed.
+Offline tests cover payloads and validation. Server-offline, capacity, refused
+notification, recording download/audio, and VoiceAgent integration still need
+the fixtures/manual checks in [LIVE_TEST_CASES.md](LIVE_TEST_CASES.md).
+
 ### Incoming calls — `inbound_calls.py`
 
 ```sh
@@ -95,6 +115,48 @@ Run these separately. Call the subscriber from another phone.
 MISSED_ONLY requires a subscriber routing setup with another destination to
 exercise both outcomes. Wait through its full ringing timeout.
 
+### MISSED_ONLY made explicit — two separate files
+
+There are two stages: **routing decides whether a notification reaches this
+connector**; **fallback decides what happens when a notified call is not claimed**.
+These observer scripts never claim a call. The second scenario below therefore
+checks both stages in sequence.
+
+**A. Another destination answers: no notification should reach this connector.**
+
+```sh
+python missed_only_answered.py --apply
+```
+
+Wait for Applied → call the subscriber → answer at its other configured
+destination → confirm audio → hang up. Expect no `incoming_call` event for
+that call. This does not test unclaimed-call fallback. If you cannot answer at
+another destination, mark the scenario BLOCKED. First establish an ALL positive
+control so a disconnected/misconfigured route is not mistaken for a passing test.
+
+**B. Nobody answers: expect a notification, then hangup because this script leaves it unclaimed.**
+
+```sh
+python missed_only_unclaimed.py --policy undeclared --apply
+```
+
+Wait for Applied → call the subscriber → do not answer anywhere → wait through
+the other destinations' full ring timeout → keep the caller on the line.
+First expect `incoming_call`. Then expect hangup after the 10-second claim
+window measured from notification, not from dialing.
+
+Repeat B with the other two fallback policies, one command at a time:
+
+```sh
+python missed_only_unclaimed.py --policy CONNECT_TO_DESTINATION --apply
+python missed_only_unclaimed.py --policy DROP --apply
+```
+
+All three runs should notify and then hang up. **CONNECT_TO_DESTINATION does
+not reconnect an unclaimed incoming MISSED_ONLY call**; the subscriber already
+had its opportunity to answer. The default window for these files is 180 seconds;
+increase `--seconds` if the configured ringing period needs more time.
+
 ### Incoming messages — `inbound_messages.py`
 
 ```sh
@@ -106,6 +168,24 @@ Send a fresh message to the subscriber from another account during each run.
 Repeat for WhatsApp and DDUET if both are configured. With `on`, expect
 `incoming_message`. With `off`, expect no such event. Calls retain their default
 routing in these tests.
+
+### Calls and messages independently — `routing_combinations.py`
+
+Run each command separately. During each window, place a call and send a fresh
+message on a configured channel. Use the MISSED_ONLY procedure above for those
+two rows. Calls remain unclaimed.
+
+```sh
+python routing_combinations.py --calls ALL --messages on --apply
+python routing_combinations.py --calls ALL --messages off --apply
+python routing_combinations.py --calls MISSED_ONLY --messages on --apply
+python routing_combinations.py --calls MISSED_ONLY --messages off --apply
+python routing_combinations.py --calls NO --messages on --apply
+python routing_combinations.py --calls NO --messages off --apply
+```
+
+Calls should follow the selected call mode in every run. Incoming message events
+should appear only with `--messages on`, regardless of the call mode.
 
 ### Subscriber-originated outgoing calls — `outbound_calls.py`
 
@@ -165,7 +245,7 @@ python fallback_recording.py --enabled on --apply --seconds 180
 python fallback_recording.py --enabled undeclared --apply --seconds 180
 ```
 
-This script selects ALL plus CONNECT_TO_DESTINATION. Call, let fallback connect
+By default this script selects ALL plus CONNECT_TO_DESTINATION. Call, let fallback connect
 to the destination, speak, then hang up within the observation window. With
 `on`, obtain the participants' recording consent first: the server supplies no
 recording announcement. Expect a new recording after the call ends. With `off`
@@ -176,6 +256,29 @@ pending recordings may also appear, so correlate recording IDs with the test
 call using recording metadata. The observer does not download, acknowledge,
 or delete recordings. Audio/download checks remain manual.
 
+The formerly missing mode/policy variants are now selectable. Examples:
+
+```sh
+python fallback_recording.py --enabled on --mode MISSED_ONLY --policy CONNECT_TO_DESTINATION --apply --seconds 180
+python fallback_recording.py --enabled on --mode NO --policy CONNECT_TO_DESTINATION --apply --seconds 180
+python fallback_recording.py --enabled on --policy DROP --apply --seconds 180
+python fallback_recording.py --enabled on --policy undeclared --apply --seconds 180
+python fallback_recording.py --enabled on --mode MISSED_ONLY --direction outgoing --policy CONNECT_TO_DESTINATION --apply --seconds 180
+```
+
+For incoming MISSED_ONLY, let all other destinations miss; the unclaimed call
+should drop and produce no fallback-connected-call recording. Incoming NO also
+must not produce such a recording. Explicit DROP has nothing to record. For
+ALL plus undeclared fallback, a successfully connected call can be recorded
+when recording is on. Subscriber-originated outgoing fallback can connect
+under any inbound mode; the last command checks that distinction.
+
+Every combination is selectable: `--enabled on|off|undeclared`,
+`--mode ALL|MISSED_ONLY|NO`, `--policy undeclared|CONNECT_TO_DESTINATION|DROP`,
+and `--direction incoming|outgoing`. Recording on is not sufficient by itself:
+fallback must actually connect the call, and the call must end before its
+recording can be checked. Use consented test participants for connecting cases.
+
 ### Announcement before dropping — `drop_message.py`
 
 ```sh
@@ -183,15 +286,36 @@ python drop_message.py --text "No agent is available. Goodbye." --apply
 python drop_message.py --omit --apply
 ```
 
-The script selects explicit DROP. Call the subscriber and listen beyond the
+By default the script selects incoming ALL with explicit DROP. Call the subscriber and listen beyond the
 unclaimed-call window. The first run should play your text and hang up. The
 second should hang up without a custom announcement.
+
+The formerly missing mode/direction variants are now selectable:
+
+```sh
+python drop_message.py --mode MISSED_ONLY --text "No agent is available." --apply --seconds 180
+python drop_message.py --direction outgoing --text "No agent is available." --apply
+python drop_message.py --mode NO --omit --policy undeclared --apply
+python drop_message.py --mode MISSED_ONLY --omit --policy CONNECT_TO_DESTINATION --apply --seconds 180
+```
+
+The first run needs all other destinations to miss before this connector is
+notified; expect the announcement when explicit DROP fallback runs. In the
+second, dial from the subscriber's own line and listen on the originating side.
+The last two runs exercise silent dropping without an explicit DROP announcement.
+For NO, expect no incoming notification; verify the phone outcome directly.
+
+All three modes and both directions are supported. An announcement requires
+explicit DROP fallback: if inbound routing drops the call before that fallback
+path runs, it is silent. Do not infer audible playback from setup acceptance.
 
 Local invalid-input checks need no connection and should exit with an error:
 
 ```sh
 python drop_message.py --text ""
 python drop_message.py --text "   "
+python drop_message.py --policy undeclared --text "Goodbye"
+python drop_message.py --policy CONNECT_TO_DESTINATION --text "Goodbye"
 ```
 
 Trimmed text must be 1–500 characters. The offline suite checks the length
