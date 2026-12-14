@@ -1,0 +1,279 @@
+# Test trigger conditions — agentduet==1.2.0b2
+
+Each feature has its own runnable Python file. Start one script, generate the
+specified traffic, check the result, then stop it before starting the next one.
+The files share `feature_runner.py` and `live.py` for connection handling and
+logging; each feature's trigger settings are visible in its own file.
+
+## 1. Prepare your terminal once
+
+For a fresh clone, use Python 3.12 or newer. Run from the repository root:
+
+```sh
+git clone https://github.com/harshal-ships/trigger-conditions.git
+cd trigger-conditions
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+cp .env.example .env
+```
+
+Edit `.env` with your test connector credentials, then load it:
+
+```sh
+set -a
+. ./.env
+set +a
+python -c 'from importlib.metadata import version; print(version("agentduet"))'
+```
+
+The version should print `1.2.0b2`. In the original local workspace, reuse the
+existing environment and credentials instead:
+
+```sh
+cd /Users/harshal/qa/trigger-conditions
+source ../.venv/bin/activate
+set -a
+. ../.env
+set +a
+```
+
+All commands below run from inside `trigger-conditions`.
+
+The `.env` must supply `AGENTDUET_API_KEY` and `AGENTDUET_CONNECTOR_UUID`.
+`AGENTDUET_BASE_URL` is optional. These observer scripts do not need
+`DESTINATION_NUMBER` or `AGENTDUET_SUBSCRIBER`: you place calls/send messages
+from your test devices. The connector must already be linked to the subscriber
+and channels you want to test.
+
+Use a test connector with another phone/account available to generate traffic.
+For connect-fallback tests, configure a working destination that can answer.
+Run only one SDK client for this connector at a time.
+
+## 2. Follow this workflow for every live test
+
+1. Run one feature command below. `--apply` connects and replaces the connector's routing. Without it, the command only previews the configuration.
+2. Wait for `Applied ...; observing ... Generate the test traffic now.`
+3. Perform the phone/message action described for that feature.
+4. Compare the printed events and actual phone behavior with the expected result.
+5. Let the observation window end, or press Ctrl+C. Run the next case only after the previous process and test calls have ended.
+6. Reset to SDK defaults when done, or reapply your known original custom configuration.
+
+The default observation window is 90 seconds. Change it with `--seconds 180`.
+An incoming call prints `incoming_call`; a subscriber-originated call prints
+`outgoing_call`; an incoming message prints `incoming_message`; a recording
+prints `recording`. Each completed window prints the observed counts.
+
+The observers deliberately **do not claim or answer calls**. That allows fallback
+tests, but means an incoming-call notification alone does not prove answering or
+audio works. They also do not send replies. A zero count is not automatically a
+pass: first prove the same traffic produces an event with the feature enabled.
+
+Configuration remains active after the script exits. `--restore-defaults` asks
+for SDK defaults in cleanup; it does not recover the previous custom settings
+and can fail while disconnected. Every script sends a complete configuration,
+so it also resets unrelated settings to the defaults shown in its preview.
+
+## 3. Run one file per feature
+
+### Incoming calls — `inbound_calls.py`
+
+```sh
+python inbound_calls.py --mode ALL --apply
+python inbound_calls.py --mode MISSED_ONLY --apply
+python inbound_calls.py --mode NO --apply
+```
+
+Run these separately. Call the subscriber from another phone.
+
+| Mode | What to do | Expected |
+| --- | --- | --- |
+| ALL | Place an incoming call | `incoming_call` event |
+| MISSED_ONLY | First let another destination answer; then make a fresh call and let all destinations miss | No event for the answered call; an event for the missed call |
+| NO | Make a fresh incoming call after proving ALL works | No `incoming_call` event |
+
+MISSED_ONLY requires a subscriber routing setup with another destination to
+exercise both outcomes. Wait through its full ringing timeout.
+
+### Incoming messages — `inbound_messages.py`
+
+```sh
+python inbound_messages.py --enabled on --apply
+python inbound_messages.py --enabled off --apply
+```
+
+Send a fresh message to the subscriber from another account during each run.
+Repeat for WhatsApp and DDUET if both are configured. With `on`, expect
+`incoming_message`. With `off`, expect no such event. Calls retain their default
+routing in these tests.
+
+### Subscriber-originated outgoing calls — `outbound_calls.py`
+
+```sh
+python outbound_calls.py --enabled on --apply
+python outbound_calls.py --enabled off --apply
+```
+
+Dial from the subscriber's own phone/line, outside the SDK. With `on`, expect
+`outgoing_call`; with `off`, expect no such event. This flag controls subscriber
+call notifications; it does not control whether an SDK application may dial out.
+
+### Outgoing message toggle — `outbound_messages.py`
+
+```sh
+python outbound_messages.py --enabled on --apply
+python outbound_messages.py --enabled off --apply
+```
+
+This is reserved in b2. Check that the setup reaches `Applied` for both values.
+Do not expect outgoing-message notifications or infer message-delivery behavior
+from this toggle.
+
+### Unclaimed-call fallback — `call_fallback.py`
+
+```sh
+python call_fallback.py --policy undeclared --apply
+python call_fallback.py --policy CONNECT_TO_DESTINATION --apply
+python call_fallback.py --policy DROP --apply
+```
+
+Call the subscriber, keep the call open, and leave it unclaimed. After its
+10-second claim window, undeclared and CONNECT_TO_DESTINATION should connect
+to the configured destination for the default inbound mode ALL. DROP should
+hang up. Verify this on the phones as well as in logs.
+
+To test the other inbound modes and subscriber-originated direction:
+
+```sh
+python call_fallback.py --policy CONNECT_TO_DESTINATION --mode MISSED_ONLY --apply
+python call_fallback.py --policy CONNECT_TO_DESTINATION --mode NO --apply
+python call_fallback.py --policy CONNECT_TO_DESTINATION --direction outgoing --apply
+python call_fallback.py --policy DROP --direction outgoing --apply
+```
+
+For `--direction outgoing`, dial from the subscriber's line. For incoming
+MISSED_ONLY/NO, fallback drops the call even with CONNECT_TO_DESTINATION.
+These expectations apply when the call reaches fallback; notification gating
+still applies. All policy/mode/direction combinations can be selected with the
+same flags. The full fallback table is in [LIVE_TEST_CASES.md](LIVE_TEST_CASES.md).
+
+### Fallback recording — `fallback_recording.py`
+
+```sh
+python fallback_recording.py --enabled off --apply --seconds 180
+python fallback_recording.py --enabled on --apply --seconds 180
+python fallback_recording.py --enabled undeclared --apply --seconds 180
+```
+
+This script selects ALL plus CONNECT_TO_DESTINATION. Call, let fallback connect
+to the destination, speak, then hang up within the observation window. With
+`on`, obtain the participants' recording consent first: the server supplies no
+recording announcement. Expect a new recording after the call ends. With `off`
+or `undeclared`, expect no new recording for that call.
+
+Add `--direction outgoing` to repeat with a subscriber-originated call. Older
+pending recordings may also appear, so correlate recording IDs with the test
+call using recording metadata. The observer does not download, acknowledge,
+or delete recordings. Audio/download checks remain manual.
+
+### Announcement before dropping — `drop_message.py`
+
+```sh
+python drop_message.py --text "No agent is available. Goodbye." --apply
+python drop_message.py --omit --apply
+```
+
+The script selects explicit DROP. Call the subscriber and listen beyond the
+unclaimed-call window. The first run should play your text and hang up. The
+second should hang up without a custom announcement.
+
+Local invalid-input checks need no connection and should exit with an error:
+
+```sh
+python drop_message.py --text ""
+python drop_message.py --text "   "
+```
+
+Trimmed text must be 1–500 characters. The offline suite checks the length
+boundaries, non-string values, and the requirement for explicit DROP.
+
+### Full configuration replacement — `replacement.py`
+
+```sh
+python replacement.py --apply --seconds 90
+```
+
+This runs two 90-second phases on the same connection:
+
+| Phase | Generate fresh traffic | Expected |
+| --- | --- | --- |
+| 1: messages disabled, DROP with announcement | Send a message, then call | No message event; call hears “Phase one. Goodbye.” then hangs up |
+| 2: SDK defaults | After `Applied 2`, send a new message and place a new call | Message event arrives; unclaimed call connects to destination without the old announcement |
+
+Finish the first call before phase 2. The second setup fully replaces the first.
+
+### Automatic reconnect — `reconnect.py`
+
+```sh
+python reconnect.py --apply --seconds 180
+```
+
+This selects incoming calls NO, incoming messages on, and outgoing call
+notifications on. Establish those results first. Briefly disconnect this
+machine's network, restore it, and wait for SDK reconnect logs. Keep the script
+running. Repeat fresh traffic: incoming calls should still produce no event,
+while messages and subscriber-originated outgoing calls should produce events.
+The script sends setup only once. Do not generate your comparison traffic until
+reconnection completes.
+
+### Reset after testing — `reset_defaults.py`
+
+```sh
+python reset_defaults.py --apply
+```
+
+Wait for `Applied SDK defaults`. This enables all incoming calls and incoming
+messages, disables outbound notifications, and leaves fallback, recording, and
+drop message undeclared. It does not restore your previous custom settings.
+
+## 4. Run automated offline checks
+
+These require no credentials, calls, messages, or connector changes:
+
+```sh
+python -m unittest discover -s . -v
+```
+
+Run just the SDK tests or runner tests:
+
+```sh
+python -m unittest discover -s . -p 'test_trigger_conditions.py' -v
+python -m unittest discover -s . -p 'test_live.py' -v
+python -m unittest discover -s . -p 'test_feature_scripts.py' -v
+```
+
+The SDK suite checks all 288 valid finite configurations, exact setup request
+payloads, defaults, builder behavior, immutability, validation and boundary
+cases, disconnection/rejection/timeout/cancellation, and VoiceAgent startup.
+The routing booleans accept non-booleans locally in b2; a characterization test
+records that gap rather than asserting server acceptance.
+
+Offline passes verify SDK behavior with mocked transport. They do not prove
+live routing, playback, recording, or server persistence. Live tests have not
+been run as part of this setup. Mark results PASS/FAIL/BLOCKED after generating
+the required traffic; use [LIVE_TEST_CASES.md](LIVE_TEST_CASES.md) for the full
+server checklist, including fault/capacity cases and VoiceAgent integration.
+
+## Advanced: run an exact combination
+
+The original matrix runner remains available when several flags need to change
+together. List IDs and payloads, preview one, then apply that exact case:
+
+```sh
+python live.py --list
+python live.py --case TC001
+python live.py --case TC001 --apply --seconds 90
+```
+
+The contract comes from the installed `agentduet==1.2.0b2` source and the
+[version-specific package documentation](https://pypi.org/project/agentduet/1.2.0b2/).
